@@ -52,7 +52,7 @@ class PhoneBase(HostTest):
         host = headers.get("host", f"127.0.0.1:{self.port}")
         sent = {"host": host, **({"cookie": cookie} if cookie else {})}
         if body is not None:
-            sent |= {"content-type": "application/json", "origin": f"{'https' if '.ts.net' in host else 'http'}://{host}"}
+            sent |= {"content-type": "application/json", "origin": f"{'https' if 'tailscale_user_login' in headers else 'http'}://{host}"}
         sent |= {name.replace("_", "-"): value for name, value in headers.items()}
         try:
             line.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), {name: value for name, value in sent.items() if value is not None})
