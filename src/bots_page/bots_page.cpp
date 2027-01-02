@@ -3,6 +3,7 @@
 #include "app/app.h"
 #include "app/hands.h"
 #include "platform/files.h"
+#include "pulls/pulls.h"
 #include "services_page/key_import.h"
 #include "settings/settings.h"
 #include "ui/icons.h"
@@ -21,8 +22,15 @@ namespace {
 
 constexpr const char* kTitle = "Bots";
 constexpr double kLookEvery = 1;
-constexpr std::array<const char*, 3> kWhen = {"ended", "failed", "time"};
-constexpr std::array<const char*, 3> kWhenNames = {"An agent finishes", "An agent fails", "At a time of day"};
+constexpr std::array<const char*, 4> kWhen = {"ended", "failed", "time", "pull"};
+constexpr std::array<const char*, 4> kWhenNames = {"An agent finishes", "An agent fails", "At a time of day", "A pull request (GitHub) or merge request (GitLab)"};
+constexpr int kPull = 3, kNew = 2;
+constexpr std::array<const char*, 3> kMoments = {"checks", "changes", "new"};
+constexpr std::array<const char*, 3> kMomentNames = {"The checks of mine fail", "Somebody asks for changes in mine", "Somebody else opens one"};
+/// What the person can begin with.
+constexpr std::array<const char*, 2> kFirstWords = {
+    "The checks of my pull request failed. Look at why, with gh or glab, and correct the cause in this project. If its branch is not the one that is open here, work in a git worktree of it. Run the tests that failed. Commit, but do not push, and tell me in a few lines what was wrong.",
+    "Somebody asked for changes in my pull request. Read the comments with gh or glab, and do what is right. If its branch is not the one that is open here, work in a git worktree of it. Commit, but do not push and answer nobody there. Tell me what you did and where you do not agree."};
 constexpr size_t kShownDeeds = 6;
 /// A window that came by itself takes no press that was meant for what was there before.
 constexpr double kRestsFor = 1;
@@ -87,13 +95,14 @@ void BotsPage::Press(App& app, const char* method, Json parameters) {
 BotsPage::Form BotsPage::FormOf(const Json& bot) {
     Form form{.id = TextOf(bot, "id"), .name = TextOf(bot, "name"), .folder = TextOf(bot, "folder"), .text = TextOf(bot, "text"), .isOn = FlagOf(bot, "isOn"), .isNew = FlagOf(bot, "isNew"), .isWorkday = FlagOf(bot, "isWorkday")};
     form.when = static_cast<int>(std::max<std::ptrdiff_t>(0, std::ranges::find(kWhen, TextOf(bot, "when")) - kWhen.begin())) % static_cast<int>(kWhen.size());
+    form.moment = static_cast<int>(std::ranges::find(kMoments, TextOf(bot, "moment")) - kMoments.begin()) % static_cast<int>(kMoments.size()), form.repository = TextOf(bot, "repository");
     form.minutes = static_cast<int>(NumberOf(bot, "longerThan")) / 60;
     form.hour = static_cast<int>(NumberOf(bot, "minute")) / 60, form.minute = static_cast<int>(NumberOf(bot, "minute")) % 60;
     return form;
 }
 
 Json BotsPage::BotOf(const Form& form) {
-    return {{"id", form.id}, {"name", form.name}, {"folder", form.folder}, {"text", form.text}, {"isOn", form.isOn}, {"isNew", form.isNew}, {"isWorkday", form.isWorkday}, {"when", kWhen[static_cast<size_t>(form.when)]}, {"longerThan", form.minutes * 60}, {"minute", form.hour * 60 + form.minute}};
+    return {{"id", form.id}, {"name", form.name}, {"folder", form.folder}, {"text", form.text}, {"isOn", form.isOn}, {"isNew", form.isNew}, {"isWorkday", form.isWorkday}, {"when", kWhen[static_cast<size_t>(form.when)]}, {"longerThan", form.minutes * 60}, {"minute", form.hour * 60 + form.minute}, {"moment", kMoments[static_cast<size_t>(form.moment)]}, {"repository", form.repository}};
 }
 
 bool BotsPage::Propose(const Json& bot) {
@@ -127,8 +136,11 @@ void BotsPage::DrawBot(App& app, const Json& bot) {
     if (IconButton("remove", icon::kTrash2, ("Remove " + form.name).c_str())) Press(app, "bots.remove", {{"id", form.id}});
     const std::string when = form.when == 0   ? form.minutes ? std::format("When an agent finishes a turn of {} min or more", form.minutes) : "When an agent finishes"
                              : form.when == 1 ? "When an agent fails, at most 2 times in a row"
+                             : form.when == kPull
+                                 ? std::array{"When the checks of a pull request of yours fail", "When somebody asks for changes in a pull request of yours", "Reviews each pull request that somebody else opens"}[static_cast<size_t>(form.moment)]
                                               : std::format("{} at {:02}:{:02}", form.isWorkday ? "Monday to Friday" : "Every day", form.hour, form.minute);
-    Wrapped(std::format("{}, in {}{}", when, ProjectName(form.folder), form.isNew && form.when != 2 ? ", in a new conversation" : ""), color::kMuted);
+    const std::string place = form.when != kPull ? ProjectName(form.folder) : form.repository.empty() ? "every repository that you chose" : form.repository;
+    Wrapped(std::format("{}, in {}{}", when, place, form.isNew && form.when < 2 ? ", in a new conversation" : ""), color::kMuted);
     Gap();
     ImGui::PopID();
 }
@@ -146,7 +158,7 @@ void BotsPage::DrawDeeds() const {
 }
 
 void BotsPage::DrawList(App& app, bool isOn) {
-    Wrapped("A bot writes to an agent for you when something happens. Each message is one turn of that agent, so it costs tokens. A bot never answers a question or approves a command.", color::kMuted);
+    Wrapped("A bot writes to an agent for you when something happens, also to your pull requests. Each message is one turn of that agent, so it costs tokens. A bot never answers a question or approves a command.", color::kMuted);
     Gap();
     if (!isOn && TextButton(icon::kPower, "Turn bots on", true) && MayPress()) TurnOn();
     if (isOn && TextButton(icon::kPause, "Stop all bots") && MayPress()) GetSettings().layers.editor["bots.enabled"] = false;
@@ -157,9 +169,36 @@ void BotsPage::DrawList(App& app, bool isOn) {
     DrawDeeds();
 }
 
+bool BotsPage::DrawPull(App& app, Form& form) {
+    if (app.pulls.Chosen().empty()) {
+        Gap();
+        Wrapped("The editor watches the repositories that you chose in Pull Requests, with the logins of gh and glab. None is chosen yet.", color::kGold);
+        if (TextButton(icon::kPlus, "Choose Repositories")) app.OpenDocument(std::string(kRepositoriesDocument)), m_form.reset(), ImGui::CloseCurrentPopup();
+        return false;
+    }
+    Field("What happens");
+    if (BeginSelect("##moment", kMomentNames[static_cast<size_t>(form.moment)])) {
+        for (int i = 0; i < static_cast<int>(kMomentNames.size()); ++i)
+            if (MenuEntry(kMomentNames[static_cast<size_t>(i)], nullptr, nullptr, i == form.moment)) form.moment = i;
+        ImGui::EndCombo();
+    } else {
+        NameItem("What happens to the pull request");
+    }
+    // The words of before go only when the person did not write in them.
+    if (form.text.empty() || std::ranges::contains(kFirstWords, form.text)) form.text = form.moment == kNew ? "" : kFirstWords[static_cast<size_t>(form.moment)];
+    if (form.moment == 1) Muted("GitLab tells it only where a request for changes keeps it from the merge.");
+    Field("Repository");
+    if (!BeginSelect("##repository", !form.repository.empty() ? form.repository.c_str() : form.moment == kNew ? "All that I chose" : "Choose the repository")) return NameItem("Repository of the bot"), true;
+    if (form.moment == kNew && MenuEntry("All that I chose", nullptr, nullptr, form.repository.empty())) form.repository.clear();
+    for (const ForgeRepository& each : app.pulls.Chosen())
+        if (MenuEntry(each.Key().c_str(), nullptr, nullptr, form.repository == each.Key())) form.repository = each.Key();
+    ImGui::EndCombo();
+    return true;
+}
+
 void BotsPage::DrawProjects(Form& form) const {
-    if (!BeginSelect("##project", form.folder.empty() ? form.when == 2 ? "Choose a project" : "Any project" : ProjectName(form.folder).c_str())) return NameItem("Project of the bot");
-    if (form.when != 2 && MenuEntry("Any project", nullptr, nullptr, form.folder.empty())) form.folder.clear();
+    if (!BeginSelect("##project", form.folder.empty() ? form.when >= 2 ? "Choose a project" : "Any project" : ProjectName(form.folder).c_str())) return NameItem("Project of the bot");
+    if (form.when < 2 && MenuEntry("Any project", nullptr, nullptr, form.folder.empty())) form.folder.clear();
     std::vector<std::string> seen;
     for (const Json& each : PartOf(m_said->state, "projects")) {
         const std::string folder = TextOf(each, "folder");
@@ -168,6 +207,21 @@ void BotsPage::DrawProjects(Form& form) const {
         if (MenuEntry(std::format("{}##{}", ProjectName(folder), folder).c_str(), nullptr, nullptr, form.folder == folder)) form.folder = folder;
     }
     ImGui::EndCombo();
+}
+
+void BotsPage::DrawWords(Form& form) const {
+    if (form.when == kPull && form.moment == kNew) {
+        Gap();
+        return Wrapped("The editor reviews it as with the button Review Only: Claude reads the changes and has no tools. You see the result on its page. Nothing is approved, merged or sent.", color::kMuted);
+    }
+    Field(form.when == kPull ? "Project where the agent works" : "Where");
+    DrawProjects(form);
+    if (form.when == 2) Muted("It opens a new conversation. The project has to be open at that time.");
+    else if (form.when == kPull) Muted("It opens a new conversation there.");
+    else Checkbox("In a new conversation, which knows nothing of this one", &form.isNew);
+    Field("What it says to the agent");
+    ImGui::InputTextMultiline("##text", &form.text, {-FLT_MIN, Px(form.proposed > 0 ? 200 : 120)}, ImGuiInputTextFlags_WordWrap);
+    NameItem("Words of the bot");
 }
 
 void BotsPage::DrawForm(App& app, bool isOn) {
@@ -180,7 +234,10 @@ void BotsPage::DrawForm(App& app, bool isOn) {
     Field("When");
     if (BeginSelect("##when", kWhenNames[static_cast<size_t>(form.when)])) {
         for (int i = 0; i < static_cast<int>(kWhenNames.size()); ++i)
-            if (MenuEntry(kWhenNames[static_cast<size_t>(i)], nullptr, nullptr, i == form.when)) form.when = i;
+            if (MenuEntry(kWhenNames[static_cast<size_t>(i)], nullptr, nullptr, i == form.when)) {
+                form.when = i;
+                if (i != kPull && std::ranges::contains(kFirstWords, form.text)) form.text.clear();
+            }
         ImGui::EndCombo();
     } else {
         NameItem("When the bot works");
@@ -202,20 +259,16 @@ void BotsPage::DrawForm(App& app, bool isOn) {
         ImGui::SameLine();
         Checkbox("Only Monday to Friday", &form.isWorkday);
     }
-    Field("Where");
-    DrawProjects(form);
-    if (form.when == 2) Muted("It opens a new conversation. The project has to be open at that time.");
-    else Checkbox("In a new conversation, which knows nothing of this one", &form.isNew);
-    Field("What it says to the agent");
-    ImGui::InputTextMultiline("##text", &form.text, {-FLT_MIN, Px(form.proposed > 0 ? 200 : 120)}, ImGuiInputTextFlags_WordWrap);
-    NameItem("Words of the bot");
+    const bool canSave = form.when != kPull || DrawPull(app, form);
+    if (!m_form) return;
+    if (canSave) DrawWords(form);
     Gap();
     if (form.proposed > 0 && !isOn) {
         Wrapped("Bots are off, and this one works only when they are on.", color::kGold);
         if (TextButton(icon::kPower, "Turn bots on") && MayPress()) TurnOn();
         Gap();
     }
-    ImGui::BeginDisabled(!m_said->state.is_object() || ImGui::GetTime() < form.proposed + kRestsFor);
+    ImGui::BeginDisabled(!canSave || !m_said->state.is_object() || ImGui::GetTime() < form.proposed + kRestsFor);
     if (TextButton(icon::kCheck, "Save", true)) Press(app, "bots.save", {{"bot", BotOf(form)}});
     ImGui::EndDisabled();
     ImGui::SameLine();

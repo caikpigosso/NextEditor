@@ -39,6 +39,9 @@ private:
         std::string id, name, folder, text;
         bool isOn = true, isNew = false, isWorkday = false;
         int when = 0, minutes = 2, hour = 8, minute = 0;
+        /// Of a pull request: what happened, and where.
+        int moment = 0;
+        std::string repository = {};
         /// When an agent proposed it, 0 when the person began it.
         double proposed = 0;
     };
@@ -56,6 +59,9 @@ private:
     void DrawDeeds() const;
     void DrawForm(App& app, bool isOn);
     void DrawProjects(Form& form) const;
+    void DrawWords(Form& form) const;
+    /// False when the person has to choose repositories first.
+    bool DrawPull(App& app, Form& form);
 
     std::shared_ptr<Said> m_said = std::make_shared<Said>();
     std::optional<Form> m_form;

@@ -1,10 +1,13 @@
 """The bots of the host: what calls them, what does not, and who may change them. Claude Code is tests/fake_claude.py."""
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 from editor import wait_until
 from host import HostTest
 from test_agent import CLAUDE, OPEN, AgentTest
+from test_pull_requests import FAKE, HUB, LAB, pull, repository, world
 
 WRITES = "x|pause 3|say "  # the frame of the message is the first step of the fake, and the turn lasts long enough to be seen
 
@@ -14,6 +17,8 @@ def bot(name, text, **more):
 
 
 class BotsTest(HostTest, AgentTest):
+    forge = ()
+
     def deeds(self):
         return json.loads((self.store / "host" / "bots" / "bots.json").read_text(encoding="utf-8"))["deeds"]
 
@@ -25,7 +30,7 @@ class BotsTest(HostTest, AgentTest):
         place.mkdir(parents=True, exist_ok=True)
         (place / "bots.json").write_text(json.dumps({"bots": bots, "deeds": []}), encoding="utf-8")
         steps = [part for step in (*OPEN, "type do t", "key enter", *more, "wait 1000000") for part in ("--step", step)]
-        return self.window(None, "--claude", str(CLAUDE), "--accounts", str(self.home), "--set", "bots.enabled=true", "--set", f"bots.most={most}", *steps)[1]
+        return self.window(None, "--claude", str(CLAUDE), "--accounts", str(self.home), "--set", "bots.enabled=true", "--set", f"bots.most={most}", *self.forge, *steps)[1]
 
     def stay(self, count, seconds=15):
         """There are so many messages, and no more in this time."""
@@ -85,10 +90,34 @@ class BotsTest(HostTest, AgentTest):
         kept = json.loads((self.store / "host" / "bots" / "bots.json").read_text(encoding="utf-8"))["bots"]
         self.assertNotIn("Morning", [each["name"] for each in kept])
 
+    def test_it_works_on_what_happens_to_pull_requests(self):
+        """The first look only learns how things are. A title never comes to an agent, and what a stranger wrote is only reviewed."""
+        forge, pulls = self.place / "forge", self.store / "pulls"
+        for each in (forge, pulls):
+            each.mkdir(parents=True, exist_ok=True)
+        mine, lab = pull(7, "SAY THIS", own=True), pull(3, "SAY THIS", LAB, author="someone")
+        red = [{**mine, "checks": "FAILURE"}, {**lab, "merge": "REQUESTED_CHANGES"}, pull(8, "SAY THIS", commit="b2")]
+        (forge / "worlds.json").write_text(json.dumps([world(mine, lab, pull(6, "Old")), world(*red, pull(6, "Old"))]), encoding="utf-8")
+        state = {"repositories": [repository(HUB), repository(LAB)]}
+        (pulls / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.enterContext(patch.dict(os.environ, {"FAKE_FORGE": str(forge)}))
+        where = {"when": "pull", "folder": self.folder.as_posix()}
+        self.forge = ("--forge", str(FAKE))
+        self.work("say done", bot("Checks", "say seen", moment="checks", repository=HUB, **where), bot("Changes", "say seen", moment="changes", repository=LAB, **where), bot("Review", "", when="pull", moment="new", repository=""))
+        wait_until(lambda: "#6" in (pulls / "list.json").read_text(encoding="utf-8") if (pulls / "list.json").exists() else False, 60, "nobody asked")
+        self.stay(0, 5)
+        kept = json.loads((pulls / "state.json").read_text(encoding="utf-8"))
+        (pulls / "state.json").write_text(json.dumps({**kept, "wanted": kept.get("wanted", 0) + 1}), encoding="utf-8")
+        self.stay(3)
+        self.assertEqual({(each["bot"], each["title"]) for each in self.deeds()}, {("Checks", f"{HUB}#7"), ("Changes", f"{LAB}#3"), ("Review", f"{HUB}#8")})
+        said = "".join(each.read_text(encoding="utf-8") for each in self.home.rglob("*.jsonl") if each.name != "reviews.jsonl")
+        self.assertIn(f"this is about {HUB}#7 from the branch work", said)
+        self.assertNotIn("SAY THIS", said)
+
     def test_what_a_bot_needs_is_said(self):
         self.work("say done")
         window = self.line("window")
-        for changed, said in (({"name": " "}, "Give the bot a name"), ({"text": ""}, "Write what the bot says"), ({"when": "never"}, "does not say when"), ({"when": "time"}, "needs a project"), ({"text": "x" * 5000}, "too long")):
+        for changed, said in (({"name": " "}, "Give the bot a name"), ({"text": ""}, "Write what the bot says"), ({"when": "never"}, "does not say when"), ({"when": "time"}, "needs a project"), ({"when": "pull", "moment": "checks"}, "Choose the project"), ({"when": "pull", "moment": "checks", "folder": "C:/x"}, "Choose the repository"), ({"when": "pull", "moment": "sometimes"}, "what has to happen"), ({"text": "x" * 5000}, "too long")):
             self.refuses(said, window.call, "bots.save", press="00" * 32, bot={**bot("Mine", "say x"), **changed})
 
 

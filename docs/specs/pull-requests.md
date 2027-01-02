@@ -94,7 +94,7 @@ They go in the name of the person, on the commit that was reviewed: a review wit
 
 ## Who may press
 
-Only the person. There is no command, no operation of the channel and no function for mods that reviews, approves, merges, sends or chooses repositories. `window_input` is refused for the pages of the PRs and for **Repositories**, as it is for the settings, and **those buttons do nothing while an agent moves the mouse**: the check is in the button and not only in `window_input`, so that a press on one place and a release on another does not count either. **Repositories** has only the refusal of `window_input`. A window that plays steps (`--step`) stands for the person, so it needs `--hidden` or `--settings`, and never asks with the logins of the person.
+Only the person. A [bot](bots.md) that the person saved for it starts a **Review Only**, and nothing else here. There is no command, no operation of the channel and no function for mods that reviews, approves, merges, sends or chooses repositories. `window_input` is refused for the pages of the PRs and for **Repositories**, as it is for the settings, and **those buttons do nothing while an agent moves the mouse**: the check is in the button and not only in `window_input`, so that a press on one place and a release on another does not count either. **Repositories** has only the refusal of `window_input`. A window that plays steps (`--step`) stands for the person, so it needs `--hidden` or `--settings`, and never asks with the logins of the person.
 
 ## How often it asks
 
@@ -110,7 +110,7 @@ In `pulls/` in the user profile, written whole or not at all, with a turn for ea
 
 | File | Has |
 |------|-----|
-| `list.json` | What the servers said last. Only the window that asks writes it |
+| `list.json` | What the servers said last, also whose each one is and if changes were asked for, which the [bots](bots.md) look at. Only the window that asks writes it |
 | `state.json` | Chosen repositories, what was seen and told, and the reviews: PR, commit, target branch, account, what was clicked and when, state, result, draft, and the approval that the editor gave. A review is under the key of its PR. A file `<id of the review>.lock`, open for as long as the window works on it, tells the others that the window is there. With the state `problems` a new commit is told again, and `isAnswered` then says that it was |
 
 A window that cannot write what became of a review or a merge, because another program has the file, keeps it and writes it again after 2 seconds. Until then no other window goes on with it. Nothing is written while another window has its turn.

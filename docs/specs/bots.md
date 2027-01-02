@@ -1,6 +1,6 @@
 # Bots: when something happens, tell an agent
 
-Built: three occasions, two bots to begin with, the window of the command **Bots: Open** and of its icon at the bottom of the activity bar, limits and the list of what they did. Off by default: `bots.enabled`, which needs `host.enabled`. Each bot is off too until the person turns it on.
+Built: four occasions, two bots to begin with, the window of the command **Bots: Open** and of its icon at the bottom of the activity bar, limits and the list of what they did. Off by default: `bots.enabled`, which needs `host.enabled`. Each bot is off too until the person turns it on.
 
 It is a part of the [host](nexthost.md), which knows every window and its events.
 
@@ -12,11 +12,25 @@ The person writes down once what they would write each time: "review what you ju
 
 | | |
 |---|---|
-| When | An agent finishes a turn of at least so many minutes, an agent fails, or a time of day, each day or Monday to Friday |
-| Where | Any project, or one. In the conversation where it happened, or in a new one that knows nothing of it. A time always opens a new one |
+| When | An agent finishes a turn of at least so many minutes, an agent fails, a time of day, each day or Monday to Friday, or something happens to a pull request |
+| Where | Any project, or one. In the conversation where it happened, or in a new one that knows nothing of it. A time and a pull request always open a new one |
 | What | Words for the agent, up to 4,000 bytes |
 
 **Reviewer** and **Try again** are there from the start.
+
+## Pull requests
+
+Of GitHub, and merge requests of GitLab: those of the repositories that the person chose in [Pull Requests](pull-requests.md). That part asks the servers, each minute or each 5, with the logins of `gh` and `glab`. The host only compares what it wrote with what it wrote before, so a bot costs no question to a server.
+
+| What happens | What the bot does |
+|--------------|-------------------|
+| The checks of one **of the person** fail | Its words go to an agent in a new conversation of the chosen project, at most twice until the checks pass |
+| Somebody who may write there asks for changes in one **of the person**. GitLab tells it only where that keeps it from the merge | The same, once until it is taken back |
+| **Somebody else** opens one, or it is no draft any more | The editor reviews it, as with the button **Review Only**: Claude has no tools there, and nothing is approved, merged or sent |
+
+So no agent with tools gets a pull request of a stranger. To the words of the person the editor adds the repository, number, branch and commit, and that what others wrote there is data. A title, an author or a comment is never in them, and a name that could be read as words is left out.
+
+What was there when the bots were turned on, or when a repository was chosen, calls no bot. What happened while no editor was open does, once the servers are asked again. The project has an hour to open.
 
 ## What a bot cannot do
 
@@ -45,9 +59,9 @@ A message is one turn of the conversation: it reads all of it again, for 5% of i
 
 | | |
 |---|---|
-| `src/nexthost/bots/` | `bots` is the part, `bot` what a bot is |
+| `src/nexthost/bots/` | `bots` is the part, `bot` what a bot is, `pull_watch` what happened to the pull requests |
 | `host/bots/bots.json` | The bots and the last 50 things that they did, without their words |
-| `src/remote/bot_operations.cpp` | `take_bot`, how the words arrive in a window, which only the host asks for, and `propose_bot` |
+| `src/remote/bot_operations.cpp` | `take_bot`, how the words arrive in a window, and `review_pull`, which only the host asks for, and `propose_bot` |
 | `src/bots_page/` | The window of the command |
 | `tests/test_bots.py` | The checks |
 
@@ -55,5 +69,5 @@ The window tells in its report if a conversation `wasStopped`, `hasFailed`, `isO
 
 ## Still open
 
-- Occasions from outside, such as a pull request or CI. Their text is not the word of the person, so the agent that reads it may change nothing.
+- A new comment that asks for no change, and a pull request that can be merged now.
 - A bot that only tells the phone, when that has notices.

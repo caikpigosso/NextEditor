@@ -26,7 +26,7 @@ constexpr int kMostPages = 5;
 /// Part of the hourly limit of GitHub that is left for the person.
 constexpr double kLeftForThePerson = 0.1;
 
-constexpr const char* kGitHubFields = "number title url isDraft author{login} headRefName baseRefName headRefOid updatedAt mergeStateStatus commits(last:1){nodes{commit{statusCheckRollup{state}}}}";
+constexpr const char* kGitHubFields = "number title url isDraft author{login} headRefName baseRefName headRefOid updatedAt mergeStateStatus commits(last:1){nodes{commit{statusCheckRollup{state}}}} viewerDidAuthor latestOpinionatedReviews(first:100,writersOnly:true){nodes{state}}";
 constexpr const char* kGitLabFields = "iid title webUrl draft author{username} sourceBranch targetBranch diffHeadSha updatedAt detailedMergeStatus headPipeline{status}";
 
 // ─── The programs ───────────────────────────────────────────────────────────
@@ -90,7 +90,8 @@ PullChecks WithSuites(PullChecks checks, const Json& node) {
     return isSkipped ? PullChecks::Skipped : checks;
 }
 
-PullRequest PullOf(const Json& node, const ForgeRepository& repository) {
+/// `person` is the login of GitLab, which does not say by itself who wrote it.
+PullRequest PullOf(const Json& node, const ForgeRepository& repository, const std::string& person = {}) {
     PullRequest pull;
     pull.repository = repository;
     pull.title = TextOf(node, "title"), pull.updated = TextOf(node, "updatedAt");
@@ -101,6 +102,7 @@ PullRequest PullOf(const Json& node, const ForgeRepository& repository) {
         pull.branch = TextOf(node, "sourceBranch"), pull.target = TextOf(node, "targetBranch"), pull.commit = TextOf(node, "diffHeadSha");
         pull.merge = Lower(TextOf(node, "detailedMergeStatus"));
         pull.checks = ChecksOf(Lower(TextOf(PartOf(node, "headPipeline"), "status")));
+        pull.isMine = !person.empty() && pull.author == person, pull.isRefused = pull.merge == "requested_changes";
         return pull;
     }
     pull.number = static_cast<int>(NumberOf(node, "number"));
@@ -109,6 +111,9 @@ PullRequest PullOf(const Json& node, const ForgeRepository& repository) {
     pull.merge = Lower(TextOf(node, "mergeStateStatus"));
     if (const Json& commits = PartOf(PartOf(node, "commits"), "nodes"); commits.is_array() && !commits.empty())
         pull.checks = ChecksOf(Lower(TextOf(PartOf(PartOf(commits.front(), "commit"), "statusCheckRollup"), "state")));
+    const Json& opinions = PartOf(PartOf(node, "latestOpinionatedReviews"), "nodes");
+    pull.isMine = FlagOf(node, "viewerDidAuthor");
+    pull.isRefused = opinions.is_array() && std::ranges::any_of(opinions, [](const Json& each) { return TextOf(each, "state") == "CHANGES_REQUESTED"; });
     return pull;
 }
 
@@ -124,7 +129,7 @@ void ReadSome(const ForgePrograms& programs, const std::vector<ForgeRepository>&
     const bool isGitLab = some.front().isGitLab;
     const std::string list = isGitLab ? std::format("mergeRequests(state:opened,draft:false,sort:UPDATED_DESC,first:50){{nodes{{{}}}}}", kGitLabFields)
                                       : std::format("pullRequests(states:OPEN,first:50,orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{{}}}}}", kGitHubFields);
-    std::string question = isGitLab ? "query{" : "query{rateLimit{limit remaining resetAt}";
+    std::string question = isGitLab ? "query{currentUser{username}" : "query{rateLimit{limit remaining resetAt}";
     for (size_t i = 0; i < some.size(); ++i) question += std::format(" r{}:{}", i, Within(some[i], list));
     std::string problem;
     const Json answer = Ask(programs, some.front(), {"graphql", "-f", "query=" + question + "}"}, problem);
@@ -137,7 +142,7 @@ void ReadSome(const ForgePrograms& programs, const std::vector<ForgeRepository>&
             continue;
         }
         for (const Json& node : nodes)
-            if (PullRequest pull = PullOf(node, some[i]); pull.number > 0 && !pull.commit.empty() && !FlagOf(node, "isDraft") && !FlagOf(node, "draft")) news.pulls.push_back(std::move(pull));
+            if (PullRequest pull = PullOf(node, some[i], TextOf(PartOf(data, "currentUser"), "username")); pull.number > 0 && !pull.commit.empty() && !FlagOf(node, "isDraft") && !FlagOf(node, "draft")) news.pulls.push_back(std::move(pull));
     }
     const Json& limit = PartOf(data, "rateLimit");
     if (!limit.is_object() || NumberOf(limit, "remaining") >= NumberOf(limit, "limit") * kLeftForThePerson) return;
@@ -280,7 +285,7 @@ PullContent ReadPull(const ForgePrograms& programs, const PullRequest& pull) {
         content.pull = pull;
         const Json node = AskAbout(programs, pull, fields, content.problem);
         if (!content.problem.empty()) return content;
-        content.pull = PullOf(node, pull.repository);
+        content.pull = PullOf(node, pull.repository), content.pull.isMine = pull.isMine;
         content.body = TextOf(node, isGitLab ? "description" : "body");
         content.base = TextOf(PartOf(node, "diffRefs"), "baseSha"), content.start = TextOf(PartOf(node, "diffRefs"), "startSha");
         const ProgramResult diff = RunForge(programs, isGitLab, what);
@@ -367,8 +372,8 @@ bool IsSameText(std::string one, std::string other) {
 PullStanding ReadStanding(const ForgePrograms& programs, const PullRequest& pull) {
     const bool isGitLab = pull.repository.isGitLab;
     const std::string fields = isGitLab ? std::string(kGitLabFields) + " state userPermissions{canMerge canApprove} approvedBy{nodes{username}}"
-                                        : std::string(kGitHubFields) + " id state viewerDidAuthor reviewDecision isMergeQueueEnabled isInMergeQueue viewerLatestReview{id state commit{oid}} "
-                                                                       "latestOpinionatedReviews(first:100,writersOnly:true){nodes{state}} baseRef{refUpdateRule{requiredStatusCheckContexts}} "
+                                        : std::string(kGitHubFields) + " id state reviewDecision isMergeQueueEnabled isInMergeQueue viewerLatestReview{id state commit{oid}} "
+                                                                       "baseRef{refUpdateRule{requiredStatusCheckContexts}} "
                                                                        "suites:commits(last:1){nodes{commit{message checkSuites(first:100){nodes{status conclusion app{slug} checkRuns{totalCount}}}}}} "
                                                                        "repository{viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}";
     PullStanding now;
@@ -377,15 +382,15 @@ PullStanding ReadStanding(const ForgePrograms& programs, const PullRequest& pull
     now.isGone = now.problem == kNotThere;
     if (now.problem.empty()) now.problem = lacks; // a check that failed can be what is not there
     if (!now.problem.empty()) return now;
-    now.pull = PullOf(node, pull.repository);
+    now.pull = PullOf(node, pull.repository, person);
     const std::string state = Lower(TextOf(node, "state"));
     now.isOpen = state == "open" || state == "opened", now.isMerged = state == "merged";
     now.isDraft = FlagOf(node, "isDraft") || FlagOf(node, "draft");
     if (isGitLab) {
         const Json &may = PartOf(node, "userPermissions"), &by = PartOf(PartOf(node, "approvedBy"), "nodes");
-        now.isByPerson = !person.empty() && now.pull.author == person;
+        now.isByPerson = now.pull.isMine;
         now.canApprove = FlagOf(may, "canApprove"), now.canMerge = FlagOf(may, "canMerge");
-        now.needsApproval = now.pull.merge == "not_approved", now.isRefused = now.pull.merge == "requested_changes";
+        now.needsApproval = now.pull.merge == "not_approved", now.isRefused = now.pull.isRefused;
         if (by.is_array() && !person.empty() && std::ranges::any_of(by, [&](const Json& each) { return TextOf(each, "username") == person; })) now.approval = person, now.approvedCommit = now.pull.commit;
         return now;
     }
@@ -393,14 +398,12 @@ PullStanding ReadStanding(const ForgePrograms& programs, const PullRequest& pull
     const std::string permission = TextOf(repository, "viewerPermission"), decision = TextOf(node, "reviewDecision");
     now.id = TextOf(node, "id"), now.way = WayOf(repository);
     now.pull.checks = WithSuites(now.pull.checks, node);
-    const Json &wanted = PartOf(PartOf(PartOf(node, "baseRef"), "refUpdateRule"), "requiredStatusCheckContexts"), &opinions = PartOf(PartOf(node, "latestOpinionatedReviews"), "nodes");
+    const Json &wanted = PartOf(PartOf(PartOf(node, "baseRef"), "refUpdateRule"), "requiredStatusCheckContexts");
     now.wantsChecks = wanted.is_array() && !wanted.empty();
-    now.isByPerson = FlagOf(node, "viewerDidAuthor");
+    now.isByPerson = now.pull.isMine;
     now.canMerge = permission == "ADMIN" || permission == "MAINTAIN" || permission == "WRITE";
     now.canApprove = now.canMerge && !now.isByPerson; // GitHub takes an approval of others too, and it does not count
-    now.needsApproval = now.pull.merge == "blocked" && decision == "REVIEW_REQUIRED", now.isRefused = decision == "CHANGES_REQUESTED";
-    // Without a rule that wants reviews there may be no decision.
-    now.isRefused |= opinions.is_array() && std::ranges::any_of(opinions, [](const Json& each) { return TextOf(each, "state") == "CHANGES_REQUESTED"; });
+    now.needsApproval = now.pull.merge == "blocked" && decision == "REVIEW_REQUIRED", now.isRefused = decision == "CHANGES_REQUESTED" || now.pull.isRefused; // without a rule that wants reviews there may be no decision
     now.hasQueue = FlagOf(node, "isMergeQueueEnabled"), now.isInQueue = FlagOf(node, "isInMergeQueue");
     if (TextOf(review, "state") == "APPROVED") now.approval = TextOf(review, "id"), now.approvedCommit = TextOf(PartOf(review, "commit"), "oid");
     return now;
@@ -491,12 +494,12 @@ ForgeRepository RepositoryFrom(const Json& json) { return {TextOf(json, "server"
 
 Json ToJson(const PullRequest& pull) {
     return {{"repository", ToJson(pull.repository)}, {"number", pull.number}, {"title", pull.title}, {"url", pull.url}, {"author", pull.author}, {"branch", pull.branch},
-            {"target", pull.target}, {"commit", pull.commit}, {"updated", pull.updated}, {"checks", static_cast<int>(pull.checks)}, {"merge", pull.merge}};
+            {"target", pull.target}, {"commit", pull.commit}, {"updated", pull.updated}, {"checks", static_cast<int>(pull.checks)}, {"merge", pull.merge}, {"isMine", pull.isMine}, {"isRefused", pull.isRefused}};
 }
 
 PullRequest PullFrom(const Json& json) {
     return {RepositoryFrom(PartOf(json, "repository")), static_cast<int>(NumberOf(json, "number")), TextOf(json, "title"), TextOf(json, "url"), TextOf(json, "author"), TextOf(json, "branch"),
-            TextOf(json, "target"), TextOf(json, "commit"), TextOf(json, "updated"), static_cast<PullChecks>(std::clamp(static_cast<int>(NumberOf(json, "checks")), 0, static_cast<int>(PullChecks::Unknown))), TextOf(json, "merge")};
+            TextOf(json, "target"), TextOf(json, "commit"), TextOf(json, "updated"), static_cast<PullChecks>(std::clamp(static_cast<int>(NumberOf(json, "checks")), 0, static_cast<int>(PullChecks::Unknown))), TextOf(json, "merge"), FlagOf(json, "isMine"), FlagOf(json, "isRefused")};
 }
 
 } // namespace next

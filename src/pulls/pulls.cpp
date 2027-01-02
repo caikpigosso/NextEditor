@@ -295,6 +295,16 @@ void Pulls::StartReview(App& app, const PullRequest& pull, bool isToMerge) {
     if (isMine) BeginReview(app, key, review, std::move(place));
 }
 
+std::string Pulls::ReviewForBot(App& app, const PullRequest& pull) {
+    const std::string key = pull.Key();
+    if (pull.isMine) return "It is your own";
+    if (const PullReview* review = ReviewOf(key); review && IsCurrent(*review, pull)) return "It has a review already";
+    if (std::string why = WhyNoReview(app, key); !why.empty()) return why;
+    if (std::string held = HeldReview(app); !held.empty()) return held;
+    StartReview(app, pull, false);
+    return m_works.contains(key) ? "" : "The review did not start";
+}
+
 void Pulls::BeginReview(App& app, const std::string& key, const PullReview& review, std::shared_ptr<ReviewPlace> place) {
     const Account* const account = app.chat.shared.accounts.Find(review.account);
     if (!account) return void(ChangeReview(key, review.id, [](PullReview& written) { written.state = ReviewState::Stopped, written.why = "The account that it used is not in the editor any more. Start it again"; }));
@@ -530,7 +540,9 @@ void Pulls::TakeNews(App& app, ForgeNews news, double now) {
     if (news.repositories != m_chosen) m_nextAsk = now; // the person chose others meanwhile
     if (m_problems.empty() && !news.problems.empty()) app.Log(LogLevel::Warning, "Pull Requests", std::format("{} of {} repositories could not be read. The list says why", news.problems.size(), m_chosen.size()));
 
-    const Json list = {{"asked", Clock()}, {"pulls", pulls}, {"problems", news.problems}, {"news", fresh.empty() ? m_news : fresh}, {"newsNumber", m_newsNumber + !fresh.empty()}};
+    Json read = Json::array(), unread = Json::array();
+    for (const ForgeRepository& repository : news.repositories) (news.problems.contains(repository.Key()) ? unread : read).push_back(repository.Key());
+    const Json list = {{"asked", Clock()}, {"pulls", pulls}, {"problems", news.problems}, {"read", read}, {"unread", unread}, {"news", fresh.empty() ? m_news : fresh}, {"newsNumber", m_newsNumber + !fresh.empty()}};
     TakeList(list);
     if (!m_folder.empty()) WriteWhole(m_folder / kListFile, JsonText(list)), m_listTime = TimeOf(m_folder / kListFile);
 }

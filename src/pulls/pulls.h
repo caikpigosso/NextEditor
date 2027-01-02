@@ -51,7 +51,8 @@ public:
     void MarkSeen(const PullRequest& pull);
 
     // ─── The review ──────────────────────────────────────────────────────
-    // One click of the person starts it, on the commit that is on the screen. The editor never starts one by itself.
+    // One click of the person starts it, on the commit that is on the screen. The editor never starts one by itself,
+    // and a bot that the person turned on for it starts one that cannot approve or merge.
     /// What is known about it, null when nobody asked for one.
     const PullReview* ReviewOf(const std::string& key) const;
     /// It is about the commit and the target branch of now.
@@ -62,6 +63,8 @@ public:
     static std::string HeldReview(const App& app);
     /// With `isToMerge` a clean one goes on with the approval and the merge. Only after a click for exactly this.
     void StartReview(App& app, const PullRequest& pull, bool isToMerge);
+    /// A review only, of one that somebody else wrote. Why there is none, empty when it began.
+    std::string ReviewForBot(App& app, const PullRequest& pull);
     /// Approves and merges the commit whose review was clean. Only after a click for exactly this.
     void StartMerge(const PullRequest& pull);
     /// Ends the review of this window, or its merge while it still waits.

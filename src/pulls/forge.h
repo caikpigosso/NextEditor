@@ -44,6 +44,10 @@ struct PullRequest {
     PullChecks checks = PullChecks::None;
     /// If it can be merged, in the word of the server and in lower case, such as "clean" or "not_approved".
     std::string merge;
+    /// The person of this login wrote it.
+    bool isMine = false;
+    /// Somebody who may write there asked for changes. GitLab tells it only where that keeps it from the merge.
+    bool isRefused = false;
 
     /// What tells it apart from all the others, such as "github.com/owner/name#12".
     std::string Key() const { return repository.Key() + "#" + std::to_string(number); }
